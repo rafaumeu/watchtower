@@ -99,13 +99,27 @@ func GetBearerHeader(challenge string, imageRef ref.Named, registryAuth string) 
 	if authResponse, err = client.Do(r); err != nil {
 		return "", err
 	}
+	defer authResponse.Body.Close()
 
 	body, _ := io.ReadAll(authResponse.Body)
+
+	if authResponse.StatusCode != http.StatusOK {
+		logrus.WithFields(logrus.Fields{
+			"status": authResponse.StatusCode,
+			"body":   truncateBody(body),
+		}).Warn("Registry auth server returned a non-200 status")
+		return "", fmt.Errorf("registry auth server responded with status %d: %s", authResponse.StatusCode, truncateBody(body))
+	}
+
 	tokenResponse := &types.TokenResponse{}
 
 	err = json.Unmarshal(body, tokenResponse)
 	if err != nil {
-		return "", err
+		logrus.WithFields(logrus.Fields{
+			"status": authResponse.Status,
+			"body":   truncateBody(body),
+		}).Warn("Failed to parse token response from registry auth server")
+		return "", fmt.Errorf("failed to parse token response (status %s). The server returned non-JSON content. See debug logs for details: %w", authResponse.Status, err)
 	}
 
 	return fmt.Sprintf("Bearer %s", tokenResponse.Token), nil
@@ -146,6 +160,19 @@ func GetAuthURL(challenge string, imageRef ref.Named) (*url.URL, error) {
 
 	authURL.RawQuery = q.Encode()
 	return authURL, nil
+}
+
+// maxBodyPreview is the maximum number of bytes of the response body
+// included in error messages and log output.
+const maxBodyPreview = 200
+
+// truncateBody returns a string representation of the response body,
+// truncated to maxBodyPreview bytes for safe inclusion in error messages.
+func truncateBody(body []byte) string {
+	if len(body) <= maxBodyPreview {
+		return string(body)
+	}
+	return fmt.Sprintf("%s... (truncated, %d bytes total)", body[:maxBodyPreview], len(body))
 }
 
 // GetChallengeURL returns the URL to check auth requirements

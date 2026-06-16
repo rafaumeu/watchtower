@@ -2,6 +2,8 @@ package auth_test
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
@@ -127,6 +129,87 @@ var _ = Describe("the auth module", func() {
 			res, err := auth.GetAuthURL(input, imageRef)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(res).NotTo(BeNil())
+		})
+	})
+
+	Describe("GetBearerHeader", func() {
+		When("the auth server returns a non-200 status", func() {
+			It("should return a descriptive error including the status code and body", func() {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(http.StatusUnauthorized)
+					fmt.Fprint(w, "invalid credentials")
+				}))
+				defer server.Close()
+
+				challenge := fmt.Sprintf(`bearer realm="%s",service="test",scope="repository:user/image:pull"`, server.URL)
+				imageRef, err := ref.ParseNormalizedNamed("containrrr/watchtower")
+				Expect(err).NotTo(HaveOccurred())
+
+				token, err := auth.GetBearerHeader(challenge, imageRef, "")
+				Expect(err).To(HaveOccurred())
+				Expect(token).To(BeEmpty())
+				Expect(err.Error()).To(ContainSubstring("401"))
+				Expect(err.Error()).To(ContainSubstring("invalid credentials"))
+			})
+		})
+
+		When("the auth server returns a 200 but the body is not valid JSON", func() {
+			It("should return a descriptive error mentioning non-JSON content", func() {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "text/html")
+					w.WriteHeader(http.StatusOK)
+					fmt.Fprint(w, "<html><body>Service Unavailable</body></html>")
+				}))
+				defer server.Close()
+
+				challenge := fmt.Sprintf(`bearer realm="%s",service="test",scope="repository:user/image:pull"`, server.URL)
+				imageRef, err := ref.ParseNormalizedNamed("containrrr/watchtower")
+				Expect(err).NotTo(HaveOccurred())
+
+				token, err := auth.GetBearerHeader(challenge, imageRef, "")
+				Expect(err).To(HaveOccurred())
+				Expect(token).To(BeEmpty())
+				Expect(err.Error()).To(ContainSubstring("non-JSON"))
+			})
+		})
+
+		When("the auth server returns a valid token", func() {
+			It("should successfully return the bearer token", func() {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					fmt.Fprint(w, `{"token":"my-test-token"}`)
+				}))
+				defer server.Close()
+
+				challenge := fmt.Sprintf(`bearer realm="%s",service="test",scope="repository:user/image:pull"`, server.URL)
+				imageRef, err := ref.ParseNormalizedNamed("containrrr/watchtower")
+				Expect(err).NotTo(HaveOccurred())
+
+				token, err := auth.GetBearerHeader(challenge, imageRef, "")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(token).To(Equal("Bearer my-test-token"))
+			})
+		})
+
+		When("the auth server returns a 500 with a large body", func() {
+			It("should truncate the body in the error message", func() {
+				largeBody := strings.Repeat("x", 500)
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(http.StatusInternalServerError)
+					fmt.Fprint(w, largeBody)
+				}))
+				defer server.Close()
+
+				challenge := fmt.Sprintf(`bearer realm="%s",service="test",scope="repository:user/image:pull"`, server.URL)
+				imageRef, err := ref.ParseNormalizedNamed("containrrr/watchtower")
+				Expect(err).NotTo(HaveOccurred())
+
+				_, err = auth.GetBearerHeader(challenge, imageRef, "")
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring("500"))
+				Expect(err.Error()).To(ContainSubstring("truncated"))
+			})
 		})
 	})
 
